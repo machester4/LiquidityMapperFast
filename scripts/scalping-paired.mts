@@ -34,7 +34,7 @@ const clock=():Stamp=>({monoMs:performance.now(),wallMs:Date.now()});
 const lines=(path:string)=>readFileSync(path,'utf8').split(/\r?\n/).filter(s=>s.trim()).map(s=>JSON.parse(s) as unknown);
 const write=(path:string,value:unknown)=>writeFileSync(path,JSON.stringify(value,null,2)+'\n',{mode:0o600});
 const append=(path:string,value:unknown)=>appendFileSync(path,JSON.stringify(value)+'\n',{mode:0o600});
-const config=pairedConfig(fee);
+const config=pairedConfig(fee,meta?.config?.deadlineMs ?? deadlineMs);
 const store=new PairedStore(dir,{...config,source:replay?'replay':'live'});
 const session=new PairedSession(store,fee,clock());
 function exportPairs() {
@@ -112,7 +112,7 @@ async function playback(path:string) {
   session.stop(last);
   drain(Infinity,frame);
   if (waiting.length) throw new Error('reply after nonexistent market frame');
-  session.tick({monoMs:last.monoMs+deadlineMs+1,wallMs:last.wallMs+deadlineMs+1});
+  session.tick({monoMs:last.monoMs+config.deadlineMs+1,wallMs:last.wallMs+config.deadlineMs+1});
   await session.fund(history);
   return {directory:dir,market:session.feed.stats,...exportPairs()};
 }

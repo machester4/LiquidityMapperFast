@@ -1,5 +1,5 @@
 /** Stage-one paper experiment. A probe is never an eligible trading signal. */
-export const deadlineMs = 500;
+export const deadlineMs = 3_000;
 export const model = 'gpt-6-luna';
 export const decisionUrl = 'https://api.openai.com/v1/decisions';
 export const question = {
@@ -34,7 +34,7 @@ export function decisionBody(evidence: object) {
   return {model, input: [{role: 'user', content: [{type: 'input_json', data: evidence}]}], questions: [question]};
 }
 
-/** Keep observing beyond 500 ms to measure late replies. Only on_time can ever admit an entry. */
+/** Keep observing beyond the entry deadline to measure late replies. Only on_time can ever admit an entry. */
 export async function measureDecision(triggerAt: number, body: object, key: string,
   transport: typeof fetch = fetch, now: () => number = () => performance.now()): Promise<Measurement> {
   const elapsed = () => now() - triggerAt;

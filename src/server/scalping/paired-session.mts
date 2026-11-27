@@ -6,8 +6,8 @@ import {PairedStore,type DecisionState} from './paired-store.mts';
 import {decisionBody,deadlineMs,model,question,type Measurement} from './latency-probe.mts';
 import {loadFunding,type FundingHistory} from './paper-funding.mts';
 
-export function pairedConfig(feeBps:number) {
-  return {version:'paired-v1',signalConfig,paperRules,feeBps,model,question,deadlineMs};
+export function pairedConfig(feeBps:number,entryDeadlineMs=deadlineMs) {
+  return {version:'paired-v1',signalConfig,paperRules,feeBps,model,question,deadlineMs:entryDeadlineMs};
 }
 export type Opportunity={signal:EligibleSignal;body:ReturnType<typeof decisionBody>};
 
@@ -26,7 +26,7 @@ function freezeOpportunity(signal:EligibleSignal,feed:SignalFeed,feeBps:number):
 function classify(m:Measurement):DecisionState {
   if (m.outcome==='refusal') return 'refused';
   if (m.outcome!=='on_time' && m.outcome!=='late') return 'error';
-  if (m.elapsedMs>deadlineMs || m.outcome==='late') return 'late';
+  if (m.outcome==='late') return 'late';
   return m.choice==='entrar' ? 'approved' : m.choice==='pasar' ? 'skipped' : 'error';
 }
 
@@ -45,7 +45,7 @@ export class PairedSession {
     this.resumedDeadline=store.nextRecoveredDeadline();
   }
   private expire(at:Stamp) {
-    for (const [id,p] of this.pending) if (!p.expired && at.monoMs-p.signal.triggerMonoMs>deadlineMs) {
+    for (const [id,p] of this.pending) if (!p.expired && at.monoMs-p.signal.triggerMonoMs>this.store.deadlineMs) {
       this.store.expire(id); p.expired=true;
     }
     if (this.resumedDeadline!==undefined && at.wallMs>this.resumedDeadline) {
@@ -60,7 +60,7 @@ export class PairedSession {
   tick(at:Stamp) { this.store.transaction(()=>this.clocks(at)); }
   wake(at:Stamp) {
     let target=this.broker.nextWake(this.feed.executionBook) ?? Infinity;
-    for (const p of this.pending.values()) if (!p.expired) target=Math.min(target,p.signal.triggerMonoMs+deadlineMs+1);
+    for (const p of this.pending.values()) if (!p.expired) target=Math.min(target,p.signal.triggerMonoMs+this.store.deadlineMs+1);
     if (this.resumedDeadline!==undefined) target=Math.min(target,at.monoMs+Math.max(1,this.resumedDeadline-at.wallMs+1));
     return target;
   }
@@ -88,6 +88,8 @@ export class PairedSession {
     const elapsed=at.monoMs-p.signal.triggerMonoMs;
     if (!Number.isFinite(elapsed) || elapsed<0) throw new Error('invalid_decision_clock');
     const measured={...m,elapsedMs:elapsed};
+    if (m.outcome==='on_time' || m.outcome==='late')
+      measured.outcome=elapsed<=this.store.deadlineMs ? 'on_time' : 'late';
     const state=classify(measured);
     this.store.transaction(()=>{
       this.clocks(at);

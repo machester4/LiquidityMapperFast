@@ -19,7 +19,10 @@ function decode(s:unknown) {
 export class PairedStore {
   private readonly lock: DatabaseSync;
   private readonly db: DatabaseSync;
-  constructor(directory:string, config:object) {
+  readonly deadlineMs:number;
+  constructor(directory:string, config:{deadlineMs:number;[key:string]:unknown}) {
+    if (!Number.isSafeInteger(config.deadlineMs) || config.deadlineMs<=0) throw new Error('invalid_decision_deadline');
+    this.deadlineMs=config.deadlineMs;
     mkdirSync(directory,{recursive:true});
     // The OS releases this separate writer lock on process death. Never steal a live session.
     this.lock=new DatabaseSync(join(directory,'writer.sqlite'));
@@ -38,8 +41,13 @@ export class PairedStore {
           event TEXT NOT NULL, result TEXT, funding TEXT, PRIMARY KEY(signal_id,arm));`);
       const serialized=JSON.stringify(config);
       this.db.prepare('INSERT OR IGNORE INTO settings VALUES(1,?)').run(serialized);
-      if (dbRow(this.db.prepare('SELECT config FROM settings WHERE id=1').get()).config!==serialized)
-        throw new Error('paired_session_configuration_changed');
+      const stored=dbRow(this.db.prepare('SELECT config FROM settings WHERE id=1').get()).config;
+      if (stored!==serialized) {
+        // Upgrade only the previous entry window. Existing signals keep their own deadline_wall.
+        if (config.deadlineMs!==deadlineMs || stored!==JSON.stringify({...config,deadlineMs:500}))
+          throw new Error('paired_session_configuration_changed');
+        this.db.prepare('UPDATE settings SET config=? WHERE id=1').run(serialized);
+      }
     } catch (error) { opened?.close(); this.lock.close(); throw error; }
   }
   transaction<T>(fn:()=>T):T {
@@ -49,7 +57,7 @@ export class PairedStore {
   }
   add(signal:EligibleSignal,body:object) {
     return this.db.prepare("INSERT OR IGNORE INTO signals(id,signal,request,state,deadline_wall) VALUES(?,?,?,'pending',?)")
-      .run(signal.id,JSON.stringify(signal),JSON.stringify(body),signal.triggerWallMs+deadlineMs).changes===1;
+      .run(signal.id,JSON.stringify(signal),JSON.stringify(body),signal.triggerWallMs+this.deadlineMs).changes===1;
   }
   record(e:PaperEvent) {
     const result=e.status==='incomplete' ? JSON.stringify({...e,netUsdt:null}) : null;
@@ -81,7 +89,7 @@ export class PairedStore {
     // A delayed response may add usage and diagnostics, but cannot reverse a trading timeout.
     return this.db.prepare(`UPDATE signals SET state=?, response=? WHERE id=? AND recovered=0 AND response IS NULL
       AND (state='pending' OR (state='expired' AND ?!='approved'))`)
-      .run(state,JSON.stringify({...measurement,received:at,withinDeadline:measurement.elapsedMs<=deadlineMs}),id,state).changes===1;
+      .run(state,JSON.stringify({...measurement,received:at,withinDeadline:measurement.elapsedMs<=this.deadlineMs}),id,state).changes===1;
   }
   unsettled(): Closed[] {
     return this.db.prepare("SELECT event FROM legs WHERE state='closed' AND result IS NULL").all().map(dbRow).map(r=>decode(r.event));

@@ -9,14 +9,16 @@ async function measurement(ms: number, data: unknown = valid, status = 200) {
   return measureDecision(10, {}, 'test', async () => Response.json(data, {status}), () => ms + 10);
 }
 
-test('deadline is inclusive at 500 ms from trigger, including body decoding', async () => {
+test('deadline is inclusive at 3,000 ms from trigger, including body decoding', async () => {
   assert.equal((await measurement(500)).outcome, 'on_time');
-  assert.equal((await measurement(501)).outcome, 'late');
-  assert.equal((await measurement(500.001)).outcome, 'late');
+  assert.equal((await measurement(1_134)).outcome, 'on_time');
+  assert.equal((await measurement(3_000)).outcome, 'on_time');
+  assert.equal((await measurement(3_001)).outcome, 'late');
+  assert.equal((await measurement(3_000.001)).outcome, 'late');
   let now = 50;
   const stream = new ReadableStream({start(controller) {
     controller.enqueue(new TextEncoder().encode(JSON.stringify(valid)));
-    setImmediate(() => {now = 501; controller.close();});
+    setImmediate(() => {now = 3_001; controller.close();});
   }});
   const result = await measureDecision(0, {}, 'test', async () => new Response(stream), () => now);
   assert.equal(result.outcome, 'late');
@@ -33,9 +35,9 @@ test('errors, malformed answers and refusals have distinct outcomes and no raw s
   assert.ok(!JSON.stringify(http).includes('do not record'));
   const fault = await measureDecision(0, {}, 'test', async () => {throw new TypeError('network');}, () => 10);
   assert.equal(fault.outcome, 'network_error');
-  const s = summarize([await measurement(220), await measurement(530), http]);
+  const s = summarize([await measurement(220), await measurement(3_030), http]);
   assert.equal(s.onTimeFractionOfAttempts, 1 / 3);
-  assert.deepEqual(s.validLatencyMs, {p50:220,p95:530,min:220,max:530});
+  assert.deepEqual(s.validLatencyMs, {p50:220,p95:3030,min:220,max:3030});
   assert.equal(summarize([http]).validLatencyMs.p50, null);
 });
 
