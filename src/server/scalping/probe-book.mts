@@ -1,51 +1,23 @@
-import { BookSide } from '../../shared/book-side.ts';
-import { normalizeBinanceDepth, normalizeBinanceDepthDelta } from '../../adapters/binance.mts';
+import { BinanceBook, type Snapshot, type Delta } from './binance-book.mts';
 
-type Snapshot = ReturnType<typeof normalizeBinanceDepth>;
-type Delta = ReturnType<typeof normalizeBinanceDepthDelta>;
 type Side = 'bid' | 'ask';
 const bandWidth = 10;
 interface Band {lower: number; visibleUsdt: number; neighbourMedianUsdt: number; ratio: number | null; persistenceMs: number}
 
 /** Finite benchmark sessions fail closed on a sequence gap. A new run takes a fresh snapshot. */
-export class ProbeBook {
-  readonly bids = new BookSide();
-  readonly asks = new BookSide();
-  sequence = 0;
-  synchronized = false;
-  private coverage = {bid: Infinity, ask: -Infinity};
+export class ProbeBook extends BinanceBook {
   private zones: Partial<Record<Side, Band>> = {};
   private since: Partial<Record<Side, number>> = {};
-  private lastDepthAt = 0;
 
-  snapshot(value: Snapshot) {
-    this.bids.clear(); this.asks.clear();
-    this.synchronized = false; this.zones = {}; this.since = {};
-    this.apply(value);
-    this.sequence = value.sequence;
-    this.coverage = {bid: Math.min(...this.bids.keys()), ask: Math.max(...this.asks.keys())};
+  override snapshot(value: Snapshot) {
+    super.snapshot(value);
+    this.zones = {}; this.since = {};
   }
 
-  private apply(value: Snapshot | Delta) {
-    for (const [side, levels] of [[this.bids, value.bids], [this.asks, value.asks]] as const) {
-      for (const {price, amount} of levels) {
-        if (!(price > 0) || amount < 0) throw new Error('invalid_book_level');
-        if (amount === 0) side.delete(price); else side.set(price, amount);
-      }
-    }
-  }
-
-  delta(value: Delta, at: number) {
-    if (!this.sequence) throw new Error('snapshot_required');
-    if (value.sequence < this.sequence || (value.sequence === this.sequence && this.synchronized)) return;
-    const bridged = value.previousSequence === this.sequence ||
-      (!this.synchronized && value.firstUpdate <= this.sequence && value.sequence >= this.sequence);
-    if (!bridged) throw new Error('depth_sequence_gap');
-    this.apply(value);
-    this.sequence = value.sequence;
-    this.synchronized = true;
-    this.lastDepthAt = at;
+  override delta(value: Delta, at: number) {
+    if (!super.delta(value, at)) return false;
     for (const side of ['bid', 'ask'] as const) this.sampleBand(side, at);
+    return true;
   }
 
   private sampleBand(side: Side, at: number) {
