@@ -5,6 +5,20 @@ import {loadFunding, readFunding, settle, type FundingHistory} from './paper-fun
 import type {SignalFeed, MarketRecord} from './signal-feed.mts';
 import type {EligibleSignal} from './signal-detector.mts';
 
+/** Apply a venue frame once and price existing positions before exposing new signals. */
+export function applyPaperMarket(feed: SignalFeed, row: MarketRecord, broker: PaperBroker) {
+  const at: Stamp = {monoMs:row.monoMs,wallMs:row.wallMs};
+  const prev = feed.executionBook;
+  const sequence = prev?.sequence;
+  broker.advance(at.monoMs,prev);
+  const signals = feed.accept(row);
+  const book = feed.executionBook;
+  if (prev && (prev!==book || (row.kind==='snapshot' && sequence!==book?.sequence)))
+    broker.interrupt(at,'book_gap');
+  if (book && book.sequence!==sequence) broker.bookChanged(at,book);
+  return signals;
+}
+
 const strategyTotals = () => ({opened:0,closed:0,incomplete:0,netUsdt:0});
 
 /** Journal the execution immediately. Settle completed fills in the background in live mode. */
@@ -35,14 +49,8 @@ export class PaperSession {
   apply(feed: SignalFeed, row: MarketRecord): EligibleSignal[] {
     if (this.failure) throw this.failure;
     const at: Stamp = {monoMs:row.monoMs,wallMs:row.wallMs};
-    const prev = feed.executionBook;
-    const sequence = prev?.sequence;
-    this.broker.advance(at.monoMs,prev);
-    const signals = feed.accept(row);
+    const signals = applyPaperMarket(feed,row,this.broker);
     const book = feed.executionBook;
-    if (prev && (prev!==book || (row.kind==='snapshot' && sequence!==book?.sequence)))
-      this.broker.interrupt(at,'book_gap');
-    if (book && book.sequence!==sequence) this.broker.bookChanged(at,book);
     for (const {id:signalId,strategy,direction} of signals)
       this.broker.enter({signalId,strategy,direction,arm:'reference'},at,book);
     return signals;

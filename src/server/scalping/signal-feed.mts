@@ -20,6 +20,9 @@ export class SignalFeed {
   private book = new BinanceBook({limitToSnapshot:true});
   get executionBook() { return this.book.synchronized ? this.book : undefined; }
 
+  private readonly tape: ReturnType<typeof normalizeBinanceAggTrade>[] = [];
+  get recentTrades() { return this.tape as ReadonlyArray<(typeof this.tape)[number]>; }
+
   private detector = new SignalDetector();
   private buffered: Delta[] = [];
   private lastTradeId = -1;
@@ -31,6 +34,7 @@ export class SignalFeed {
   private invalidate() {
     this.book = new BinanceBook({limitToSnapshot:true});
     this.buffered = [];
+    this.tape.length = 0;
     this.detector.reset();
   }
 
@@ -132,11 +136,14 @@ export class SignalFeed {
     if (id <= this.lastTradeId) { this.stats.duplicateTrades++; return []; }
     if (this.lastTradeId >= 0 && id !== this.lastTradeId + 1) {
       this.stats.tradeGaps++;
+      this.tape.length = 0;
       this.detector.reset();
       if (this.book.synchronized) this.updateZones(at);
     }
     this.lastTradeId = id;
     if (!this.book.synchronized) return [];
+    this.tape.push(trade);
+    if (this.tape.length>8) this.tape.shift();
     const signals = this.detector.trade(trade, at, this.book.sequence);
     this.stats.touches = this.detector.touches;
     for (const signal of signals) this.stats[signal.strategy]++;

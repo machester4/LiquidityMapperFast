@@ -12,7 +12,7 @@ type Position = EntryRequest & {entry:Fill; deadlineMs:number};
 export type Opened = Position & {status:'opened'};
 export type Closed = Position & {status:'closed'; exit:Fill; reason:'target'|'stop'|'timeout'; grossUsdt:number};
 export type Incomplete = EntryRequest & {status:'incomplete'; at:Stamp; entry?:Fill; reason:
-  'book_unavailable'|'entry_depth'|'exit_depth'|'book_gap'|'book_stale'|'capture_end'};
+  'process_restart'|'book_unavailable'|'entry_depth'|'exit_depth'|'book_gap'|'book_stale'|'capture_end'};
 export type Terminal = Closed | Incomplete;
 export type PaperEvent = Opened | Terminal;
 

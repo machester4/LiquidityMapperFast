@@ -23,6 +23,7 @@
     "test": "npm run build:node && npm run build:tools && node --test build/tools/tests/*.test.mjs",
     "scalping:signals": "npm run build:tools && node build/tools/scripts/scalping-signals.mjs",
     "scalping:paper": "npm run build:tools && node build/tools/scripts/scalping-signals.mjs --paper",
+    "scalping:paired": "npm run build:tools && node build/tools/scripts/scalping-paired.mjs",
     "benchmark:decisions": "npm run build:tools && node build/tools/scripts/decisions-latency.mjs",
     "smoke:binance:spot:gap": "npm run build:tools && node build/tools/scripts/binance-spot-live-gap-recovery-smoke.mjs",
     "smoke:binance:usdm:gap": "npm run build:tools && node build/tools/scripts/binance-spot-live-gap-recovery-smoke.mjs --market-type=perpetual",
