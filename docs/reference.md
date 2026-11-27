@@ -422,3 +422,9 @@ The previous implementation spent most of its CPU on memory accounting (client f
 ## Licence
 
 MIT, see [LICENSE](../LICENSE). Free to use, change and share.
+
+## BTCUSDT Decisions latency benchmark
+
+With Node 22.5 or later and dependencies installed, run `npm run benchmark:decisions -- --samples 20` with an OpenAI Platform key supplied to the server as `OPENAI_API_KEY`. The benchmark uses the public Binance USD-M BTCUSDT depth and aggregate trade streams. It places no orders. Sample triggers are live consecutive trade messages with rotated paper scenarios; they are excluded from the strategy pilot.
+
+Each invocation creates a unique directory under `Research_Results/decisions-latency/` (override with `--output-root`). It contains the session settings, a replayable snapshot and wire events, frozen decision requests and typed outcomes, and the final counts and p50/p95 in milliseconds. The monotonic clock starts at the WebSocket callback before parsing the second trade and stops after the complete response has been read and checked. A valid choice at 500 ms is on time; a later choice is recorded as late. Refusals, malformed answers, transport failures and HTTP errors are counted separately from valid latency samples. A broken feed sequence ends the run; start a fresh capture after recovery.

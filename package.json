@@ -21,6 +21,7 @@
     "server": "npm run build:node && node build/node/server/main.mjs",
     "start": "npm run build && node build/tools/scripts/start-live.mjs",
     "test": "npm run build:node && npm run build:tools && node --test build/tools/tests/*.test.mjs",
+    "benchmark:decisions": "npm run build:tools && node build/tools/scripts/decisions-latency.mjs",
     "smoke:binance:spot:gap": "npm run build:tools && node build/tools/scripts/binance-spot-live-gap-recovery-smoke.mjs",
     "smoke:binance:usdm:gap": "npm run build:tools && node build/tools/scripts/binance-spot-live-gap-recovery-smoke.mjs --market-type=perpetual",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.tools.json --noEmit",
