@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {deadlineMs,isRecord,type Measurement} from './latency-probe.mts';
 import type {EligibleSignal} from './signal-detector.mts';
 import type {PaperEvent,Closed,Opened,Stamp} from './paper-broker.mts';
+import {pilotRules} from './pilot-report.mts';
 import {settle,type FundingHistory} from './paper-funding.mts';
 
 type Row = Record<string,unknown>;
@@ -20,9 +21,11 @@ export class PairedStore {
   private readonly lock: DatabaseSync;
   private readonly db: DatabaseSync;
   readonly deadlineMs:number;
+  private readonly pilot:boolean;
   constructor(directory:string, config:{deadlineMs:number;[key:string]:unknown}) {
     if (!Number.isSafeInteger(config.deadlineMs) || config.deadlineMs<=0) throw new Error('invalid_decision_deadline');
     this.deadlineMs=config.deadlineMs;
+    this.pilot=config.pilot!==undefined;
     mkdirSync(directory,{recursive:true});
     // The OS releases this separate writer lock on process death. Never steal a live session.
     this.lock=new DatabaseSync(join(directory,'writer.sqlite'));
@@ -39,6 +42,9 @@ export class PairedStore {
         CREATE TABLE IF NOT EXISTS legs (
           signal_id TEXT NOT NULL REFERENCES signals(id), arm TEXT NOT NULL, state TEXT NOT NULL,
           event TEXT NOT NULL, result TEXT, funding TEXT, PRIMARY KEY(signal_id,arm));`);
+      if (this.pilot) this.db.exec(`CREATE TABLE IF NOT EXISTS pilot_sample (
+        id INTEGER PRIMARY KEY, bounce INTEGER NOT NULL, breakout INTEGER NOT NULL, cutoff_trade TEXT, cutoff_wall REAL);
+        INSERT OR IGNORE INTO pilot_sample VALUES(1,0,0,NULL,NULL);`);
       const serialized=JSON.stringify(config);
       this.db.prepare('INSERT OR IGNORE INTO settings VALUES(1,?)').run(serialized);
       const stored=dbRow(this.db.prepare('SELECT config FROM settings WHERE id=1').get()).config;
@@ -56,8 +62,24 @@ export class PairedStore {
     catch (e) { this.db.exec('ROLLBACK'); throw e; }
   }
   add(signal:EligibleSignal,body:object) {
-    return this.db.prepare("INSERT OR IGNORE INTO signals(id,signal,request,state,deadline_wall) VALUES(?,?,?,'pending',?)")
+    // Called inside the same transaction that creates the request and reference entry.
+    const trade=signal.confirmations[1].id;
+    if (this.pilot) {
+      const cut=dbRow(this.db.prepare('SELECT cutoff_trade,cutoff_wall FROM pilot_sample WHERE id=1').get());
+      if (cut.cutoff_trade!==null && (cut.cutoff_trade!==trade || cut.cutoff_wall!==signal.triggerWallMs)) return false;
+    }
+    const added=this.db.prepare("INSERT OR IGNORE INTO signals(id,signal,request,state,deadline_wall) VALUES(?,?,?,'pending',?)")
       .run(signal.id,JSON.stringify(signal),JSON.stringify(body),signal.triggerWallMs+this.deadlineMs).changes===1;
+    if (added && this.pilot) {
+      this.db.prepare('UPDATE pilot_sample SET bounce=bounce+?,breakout=breakout+? WHERE id=1')
+        .run(Number(signal.strategy==='bounce'),Number(signal.strategy==='breakout'));
+      this.db.prepare('UPDATE pilot_sample SET cutoff_trade=?,cutoff_wall=? WHERE id=1 AND cutoff_trade IS NULL AND bounce>=? AND breakout>=?')
+        .run(trade,signal.triggerWallMs,pilotRules.minimumPerStrategy,pilotRules.minimumPerStrategy);
+    }
+    return added;
+  }
+  pilotSealed() {
+    return this.pilot && dbRow(this.db.prepare('SELECT cutoff_trade FROM pilot_sample WHERE id=1').get()).cutoff_trade!==null;
   }
   record(e:PaperEvent) {
     const result=e.status==='incomplete' ? JSON.stringify({...e,netUsdt:null}) : null;

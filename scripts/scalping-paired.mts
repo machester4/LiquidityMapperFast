@@ -11,7 +11,9 @@ import {measureDecision,isRecord,deadlineMs,type Measurement} from '../src/serve
 import {PairedStore} from '../src/server/scalping/paired-store.mts';
 import {pairedConfig,PairedSession,type Opportunity} from '../src/server/scalping/paired-session.mts';
 
-const {values}=parseArgs({options:{session:{type:'string'},replay:{type:'string'},replies:{type:'string'},
+import {pilotReport,pilotRules} from '../src/server/scalping/pilot-report.mts';
+
+const {values}=parseArgs({options:{pilot:{type:'boolean'},session:{type:'string'},replay:{type:'string'},replies:{type:'string'},
   'funding-file':{type:'string'},'fee-bps':{type:'string'},seconds:{type:'string'}}});
 const seconds=Number(values.seconds);
 if (values.seconds!==undefined && (values.replay || !Number.isInteger(seconds) || seconds<1 || seconds>86400))
@@ -26,7 +28,7 @@ if (!Number.isFinite(fee) || fee<0 || fee>=10000 || values['fee-bps']==='') thro
 if (!replay && !process.env.OPENAI_API_KEY && existsSync('.env.local')) process.loadEnvFile('.env.local');
 const key=process.env.OPENAI_API_KEY;
 if (!replay && (!key || /\s/.test(key))) throw new Error('live Decisions requires the dedicated OPENAI_API_KEY');
-const base=resolve('Research_Results/scalping-paired');
+const base=resolve(values.pilot ? 'Research_Results/scalping-pilot' : 'Research_Results/scalping-paired');
 mkdirSync(base,{recursive:true});
 const dir=values.session ? resolve(values.session) : replay ? mkdtempSync(join(base,'replay-')) : join(base,'live');
 if (replay && existsSync(join(dir,'paired.sqlite'))) throw new Error('replay requires a new session directory');
@@ -34,10 +36,11 @@ const clock=():Stamp=>({monoMs:performance.now(),wallMs:Date.now()});
 const lines=(path:string)=>readFileSync(path,'utf8').split(/\r?\n/).filter(s=>s.trim()).map(s=>JSON.parse(s) as unknown);
 const write=(path:string,value:unknown)=>writeFileSync(path,JSON.stringify(value,null,2)+'\n',{mode:0o600});
 const append=(path:string,value:unknown)=>appendFileSync(path,JSON.stringify(value)+'\n',{mode:0o600});
-const config=pairedConfig(fee,meta?.config?.deadlineMs ?? deadlineMs);
+const config={...pairedConfig(fee,meta?.config?.deadlineMs ?? deadlineMs),...(values.pilot && {pilot:pilotRules})};
 const store=new PairedStore(dir,{...config,source:replay?'replay':'live'});
 const session=new PairedSession(store,fee,clock());
-function exportPairs() {
+let lastMarketWallMs:number|null=null;
+function exportPairs(inflight=0,running=false) {
   const pairs=store.pairs();
   const decisions:Record<string,number>={};
   for (const p of pairs) decisions[p.decision]=(decisions[p.decision] ?? 0)+1;
@@ -46,7 +49,14 @@ function exportPairs() {
   writeFileSync(join(dir,'pairs.tmp'),pairs.map(p=>JSON.stringify(p)+'\n').join(''),{mode:0o600});
   renameSync(join(dir,'pairs.tmp'),join(dir,'pairs.jsonl'));
   write(join(dir,'summary.tmp'),summary); renameSync(join(dir,'summary.tmp'),join(dir,'summary.json'));
-  return summary;
+  if (values.pilot) {
+    const report=pilotReport(pairs,inflight);
+    write(join(dir,'pilot.tmp'),{...report,source:replay?'replay':'live',updatedAt:Date.now(),running,
+      lastMarketWallMs,market:session.feed.stats,feeBps:fee,deadlineMs:config.deadlineMs});
+    renameSync(join(dir,'pilot.tmp'),join(dir,'pilot.json'));
+    return {...summary,phase:report.phase};
+  }
+  return {...summary,phase:undefined};
 }
 type Reply={signalId:string;measurement:Measurement;afterFrame?:number;received?:Stamp};
 function readReply(row:unknown):Reply {
@@ -91,6 +101,7 @@ async function playback(path:string) {
     const row=readRecord(JSON.parse(line));
     drain(row.monoMs,frame);
     frame++;
+    lastMarketWallMs=row.wallMs;
     last={monoMs:row.monoMs,wallMs:row.wallMs};
     for (const {signal} of session.market(row)) {
       const r=replies.get(signal.id);
@@ -101,7 +112,7 @@ async function playback(path:string) {
     }
     waiting.sort((a,b)=>a.due.monoMs-b.due.monoMs);
   }
-  if (replies.size) throw new Error('reply without matching signal in replay');
+  if (replies.size && !(values.pilot && store.pilotSealed())) throw new Error('reply without matching signal in replay');
   const endPath=sibling('end.json')!;
   if (existsSync(endPath)) {
     const end=readRecord({...JSON.parse(readFileSync(endPath,'utf8')),kind:'reset',data:{}});
@@ -118,9 +129,15 @@ async function playback(path:string) {
 }
 
 async function live() {
+  const published=join(dir,'pilot.json');
+  if (values.pilot && store.pilotSealed() && existsSync(published)) {
+    const previous=JSON.parse(readFileSync(published,'utf8'));
+    if (previous.phase==='final' && pilotReport(store.pairs()).phase==='final')
+      return {directory:dir,phase:'final',signals:previous.totals.eligible};
+  }
   const capture=mkdtempSync(join(dir,'capture-'));
   write(join(capture,'capture.json'),{feeBps:fee,config,processTimeOrigin:performance.timeOrigin});
-  for (const name of ['market','replies','funding']) writeFileSync(join(capture,name+'.jsonl'),'',{mode:0o600});
+  for (const name of (values.pilot?['replies','funding']:['market','replies','funding'])) writeFileSync(join(capture,name+'.jsonl'),'',{mode:0o600});
   const stopController=new AbortController();
   const stop=()=>stopController.abort();
   const timer=values.seconds ? setTimeout(stop,seconds*1000) : undefined;
@@ -146,17 +163,23 @@ async function live() {
     }).catch(fail).finally(()=>jobs.delete(work));
     jobs.add(work);
   }
+  function publish() {
+    const result=exportPairs(jobs.size,true);
+    if (values.pilot && result.phase==='final') stop();
+  }
   const flush=setInterval(()=>{
     // Leave live settlements pending during the venue's publication window.
-    if (Date.now()%3_600_000 < 60_000) { try { exportPairs(); } catch (e) { fail(e); } return; }
-    if (!funds) funds=session.fund().then(()=>{exportPairs();}).catch(fail).finally(()=>{funds=undefined;});
-  },15_000);
+    if (Date.now()%3_600_000 < 60_000) { try { publish(); } catch (e) { fail(e); } return; }
+    if (!funds) funds=session.fund().then(publish).catch(fail).finally(()=>{funds=undefined;});
+  },values.pilot?5000:15_000);
   process.once('SIGINT',stop); process.once('SIGTERM',stop);
   try {
+    if (values.pilot) publish();
     schedule();
     await captureSignals(stopController.signal,row=>{
       frame++;
-      append(join(capture,'market.jsonl'),row);
+      lastMarketWallMs=row.wallMs;
+      if (!values.pilot) append(join(capture,'market.jsonl'),row);
       for (const op of session.market(row)) send(op);
       schedule();
       return session.feed.needsRecovery;
@@ -174,8 +197,12 @@ async function live() {
   }
   const summary=exportPairs();
   if (fatal) throw fatal;
-  if (!session.feed.stats.syncs || !session.feed.stats.trades) process.exitCode=1;
+  if (summary.phase!=='final' && (!session.feed.stats.syncs || !session.feed.stats.trades)) process.exitCode=1;
   return {directory:dir,capture,market:session.feed.stats,...summary};
 }
-try { console.log(JSON.stringify(replay ? await playback(replay) : await live())); }
-finally { store.close(); }
+// Also expose progress during a replay that is still receiving recorded frames.
+const preview=values.pilot && replay ? setInterval(()=>exportPairs(),2000) : undefined;
+try {
+  if (preview) exportPairs();
+  console.log(JSON.stringify(replay ? await playback(replay) : await live()));
+} finally { clearInterval(preview); store.close(); }
