@@ -18,6 +18,8 @@ export function readRecord(raw: unknown): MarketRecord {
 /** The same ordered reducer consumes live input and the journal; it never reads the system clock. */
 export class SignalFeed {
   private book = new BinanceBook({limitToSnapshot:true});
+  get executionBook() { return this.book.synchronized ? this.book : undefined; }
+
   private detector = new SignalDetector();
   private buffered: Delta[] = [];
   private lastTradeId = -1;
